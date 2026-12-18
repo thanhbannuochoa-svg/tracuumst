@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Tra cứu MST</title>
+  <title>Tra cứu phân công NNT</title>
   <script src="https://cdnjs.cloudflare.com/ajax/libs/PapaParse/5.4.1/papaparse.min.js"></script>
   <style>
     :root {
@@ -300,7 +300,7 @@
       <div style="display:flex; gap:10px; flex-wrap:wrap; align-items:center; margin-top:10px;">
         <input type="file" id="csvFileInput" accept=".csv" />
         <button class="btn" onclick="uploadCsvFile()">Tải lên Drive</button>
-        <button class="btn btn-outline" onclick="exportMergedCsv()">Xuất file tổng hợp đã lọc trùng</button>
+        <button class="btn btn-outline" onclick="rebuildIndexNow()">Cập nhật chỉ mục dữ liệu</button>
       </div>
       <div class="hint" id="uploadHint"></div>
     </div>
@@ -351,7 +351,7 @@
 
   <script>
     // Dán Web App URL từ Google Apps Script vào đây
-    const GAS_URL = 'https://script.google.com/macros/s/AKfycbw5zqsvM7iR7LUWOLLjzo53nub6Yn6hzG_uNNXlaOiiKRlEqgbTK9WlaXsGlpHSBI1l/exec';
+    const GAS_URL = 'DAN_WEB_APP_URL_CUA_BAN';
 
     let currentUser = null;
     let dataMap = new Map();
@@ -448,7 +448,6 @@
       document.getElementById('userDisplay').textContent = `${currentUser.username}`;
       document.getElementById('btnToggleAdmin').style.display = currentUser.role === 'admin' ? 'inline-block' : 'none';
       document.getElementById('btnToggleAdmin').textContent = 'Quản trị Admin';
-      loadCsvData();
     }
 
     function logout() {
@@ -515,7 +514,7 @@
       }
     }
 
-    // --- TRA CỨU 1 MST ---
+    // --- TRA CỨU 1 MST (SERVER-SIDE) ---
     async function searchMst() {
       const mst = formatMst(document.getElementById('mstInput').value);
       const card = document.getElementById('resultCard');
@@ -525,112 +524,110 @@
         hint.textContent = 'Vui lòng nhập Mã số thuế cần tra cứu.';
         return;
       }
-      if (!isLoaded) await loadCsvData();
-      hint.textContent = '';
-
-      const rec = dataMap.get(mst);
-      const resultStatus = rec ? 'Tìm thấy' : 'Không tìm thấy';
-
-      callApiJsonp({
-        action: 'logSearch',
-        username: currentUser.username,
-        password: currentUser.password,
-        mst,
-        resultStatus
-      }).catch(() => {});
-
-      if (!rec) {
-        card.innerHTML = `<div class="not-found">Không tìm thấy thông tin cho MST: <b>${mst}</b></div>`;
-      } else {
-        card.innerHTML = `
-          <div class="result-row"><div class="lbl">Mã số thuế</div><div class="val">${rec.mst}</div></div>
-          <div class="result-row"><div class="lbl">Tên NNT</div><div class="val">${rec.tenNnt || '-'}</div></div>
-          <div class="result-row"><div class="lbl">Tên cán bộ</div><div class="val">${rec.tenCb || '<span class="badge-empty">Chưa phân công</span>'}</div></div>
-          <div class="result-row"><div class="lbl">Tên phòng</div><div class="val">${rec.tenPhong || '-'}</div></div>
-          <div class="result-row"><div class="lbl">CQT quản lý</div><div class="val">${rec.cqtQl || '-'}</div></div>
-          <div class="result-row"><div class="lbl">CQT thực hiện PC</div><div class="val">${rec.cqtPc || '-'}</div></div>
-        `;
+      hint.textContent = 'Đang tra cứu...';
+      try {
+        const res = await callApiJsonp({
+          action: 'search',
+          username: currentUser.username,
+          password: currentUser.password,
+          msts: mst
+        });
+        if (res.status !== 'success') {
+          hint.textContent = res.message;
+          return;
+        }
+        hint.textContent = '';
+        const rec = res.results[0];
+        if (!rec || rec.status !== 'Tìm thấy') {
+          card.innerHTML = `<div class="not-found">Không tìm thấy thông tin cho MST: <b>${mst}</b></div>`;
+        } else {
+          card.innerHTML = `
+            <div class="result-row"><div class="lbl">Mã số thuế</div><div class="val">${rec.mst}</div></div>
+            <div class="result-row"><div class="lbl">Tên NNT</div><div class="val">${rec.tenNnt || '-'}</div></div>
+            <div class="result-row"><div class="lbl">Tên cán bộ</div><div class="val">${rec.tenCb || '<span class="badge-empty">Chưa phân công</span>'}</div></div>
+            <div class="result-row"><div class="lbl">Tên phòng</div><div class="val">${rec.tenPhong || '-'}</div></div>
+            <div class="result-row"><div class="lbl">CQT quản lý</div><div class="val">${rec.cqtQl || '-'}</div></div>
+            <div class="result-row"><div class="lbl">CQT thực hiện PC</div><div class="val">${rec.cqtPc || '-'}</div></div>
+          `;
+        }
+        card.classList.add('show');
+      } catch (err) {
+        hint.textContent = err.message;
       }
-      card.classList.add('show');
     }
 
-    // --- TRA CỨU HÀNG LOẠT MST ---
+    // --- TRA CỨU HÀNG LOẠT MST (SERVER-SIDE) ---
     async function searchBulk() {
       const raw = document.getElementById('bulkInput').value;
       const card = document.getElementById('resultCard');
       const hint = document.getElementById('statusHint');
       const exportBtns = document.getElementById('bulkExportBtns');
 
-      const tokens = raw.split(/[\r\n,;\s\t]+/).map(formatMst).filter(Boolean);
-      const uniqueMsts = [...new Set(tokens)];
-
-      if (!uniqueMsts.length) {
+      if (!raw.trim()) {
         card.classList.remove('show');
         exportBtns.style.display = 'none';
         hint.textContent = 'Vui lòng dán ít nhất 1 Mã số thuế.';
         return;
       }
 
-      if (!isLoaded) await loadCsvData();
-
-      let foundCount = 0;
-      lastBulkResults = uniqueMsts.map(mst => {
-        const rec = dataMap.get(mst);
-        if (rec) {
-          foundCount++;
-          return { ...rec, status: 'Tìm thấy' };
+      hint.textContent = 'Đang tra cứu hàng loạt...';
+      try {
+        const resp = await fetch(GAS_URL, {
+          method: 'POST',
+          headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+          body: JSON.stringify({
+            action: 'search',
+            username: currentUser.username,
+            password: currentUser.password,
+            msts: raw
+          })
+        });
+        const res = await resp.json();
+        if (res.status !== 'success') {
+          hint.textContent = res.message;
+          return;
         }
-        return { mst, tenNnt: '', tenCb: '', tenPhong: '', cqtQl: '', cqtPc: '', status: 'Không tìm thấy' };
-      });
+        lastBulkResults = res.results;
+        const dupRemoved = res.totalInput - res.uniqueCount;
+        hint.textContent = `Đã tra cứu ${res.uniqueCount} MST duy nhất` +
+          (dupRemoved > 0 ? ` (đã lọc ${dupRemoved} MST trùng nhập vào)` : '') +
+          ` • Tìm thấy: ${res.foundCount} • Không thấy: ${res.uniqueCount - res.foundCount}`;
 
-      const dupRemoved = tokens.length - uniqueMsts.length;
-      hint.textContent = `Đã tra cứu ${uniqueMsts.length} MST duy nhất` +
-        (dupRemoved > 0 ? ` (đã lọc ${dupRemoved} MST trùng nhập vào)` : '') +
-        ` • Tìm thấy: ${foundCount} • Không thấy: ${uniqueMsts.length - foundCount}`;
+        const rowsHtml = lastBulkResults.map((r, idx) => `
+          <tr>
+            <td>${idx + 1}</td>
+            <td><b>${r.mst}</b></td>
+            <td>${r.tenNnt || '-'}</td>
+            <td>${r.status === 'Tìm thấy' ? (r.tenCb || '<span class="badge-empty">Chưa PC</span>') : '<span class="badge-miss">Không thấy</span>'}</td>
+            <td>${r.tenPhong || '-'}</td>
+            <td>${r.cqtQl || '-'}</td>
+            <td>${r.cqtPc || '-'}</td>
+          </tr>
+        `).join('');
 
-      const logPreview = uniqueMsts.length <= 20
-        ? uniqueMsts.join(', ')
-        : uniqueMsts.slice(0, 20).join(', ') + ` ... (+${uniqueMsts.length - 20} MST)`;
-      callApiJsonp({
-        action: 'logSearch',
-        username: currentUser.username,
-        password: currentUser.password,
-        mst: `[Hàng loạt ${uniqueMsts.length} MST] ${logPreview}`,
-        resultStatus: `Tìm thấy ${foundCount}/${uniqueMsts.length}`
-      }).catch(() => {});
-
-      const rowsHtml = lastBulkResults.map((r, idx) => `
-        <tr>
-          <td>${idx + 1}</td>
-          <td><b>${r.mst}</b></td>
-          <td>${r.tenNnt || '-'}</td>
-          <td>${r.status === 'Tìm thấy' ? (r.tenCb || '<span class="badge-empty">Chưa PC</span>') : '<span class="badge-miss">Không thấy</span>'}</td>
-          <td>${r.tenPhong || '-'}</td>
-          <td>${r.cqtQl || '-'}</td>
-          <td>${r.cqtPc || '-'}</td>
-        </tr>
-      `).join('');
-
-      card.innerHTML = `
-        <div class="table-wrap" style="margin-top:0;">
-          <table>
-            <thead>
-              <tr>
-                <th>STT</th>
-                <th>Mã số thuế</th>
-                <th>Tên NNT</th>
-                <th>Tên cán bộ</th>
-                <th>Tên phòng</th>
-                <th>CQT quản lý</th>
-                <th>CQT thực hiện PC</th>
-              </tr>
-            </thead>
-            <tbody>${rowsHtml}</tbody>
-          </table>
-        </div>
-      `;
-      card.classList.add('show');
-      exportBtns.style.display = 'flex';
+        card.innerHTML = `
+          <div class="table-wrap" style="margin-top:0;">
+            <table>
+              <thead>
+                <tr>
+                  <th>STT</th>
+                  <th>Mã số thuế</th>
+                  <th>Tên NNT</th>
+                  <th>Tên cán bộ</th>
+                  <th>Tên phòng</th>
+                  <th>CQT quản lý</th>
+                  <th>CQT thực hiện PC</th>
+                </tr>
+              </thead>
+              <tbody>${rowsHtml}</tbody>
+            </table>
+          </div>
+        `;
+        card.classList.add('show');
+        exportBtns.style.display = 'flex';
+      } catch (err) {
+        hint.textContent = 'Lỗi tra cứu: ' + err.message;
+      }
     }
 
     function clearBulk() {
@@ -807,13 +804,27 @@
           hint.textContent = res.message || 'Hoàn tất.';
           if (res.status === 'success') {
             fileInput.value = '';
-            loadCsvData(true);
           }
         } catch (err) {
           hint.textContent = 'Lỗi khi tải file lên: ' + err.message;
         }
       };
       reader.readAsText(file, 'UTF-8');
+    }
+
+    async function rebuildIndexNow() {
+      const hint = document.getElementById('uploadHint');
+      hint.textContent = 'Đang tổng hợp & lọc trùng các file CSV trên Drive...';
+      try {
+        const res = await callApiJsonp({
+          action: 'rebuildIndex',
+          adminUser: currentUser.username,
+          adminPass: currentUser.password
+        });
+        hint.textContent = res.message || '';
+      } catch (err) {
+        hint.textContent = 'Lỗi: ' + err.message;
+      }
     }
 
     function exportMergedCsv() {
